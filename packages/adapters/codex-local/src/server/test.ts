@@ -15,6 +15,10 @@ import path from "node:path";
 import { parseCodexJsonl } from "./parse.js";
 import { codexHomeDir, readCodexAuthInfo } from "./quota.js";
 import { buildCodexExecArgs } from "./codex-args.js";
+import {
+  assertCodexCommandReadyForExecution,
+  codexCommandConfigError,
+} from "./codex-command.js";
 
 function summarizeStatus(checks: AdapterEnvironmentCheck[]): AdapterEnvironmentTestResult["status"] {
   if (checks.some((check) => check.level === "error")) return "fail";
@@ -56,7 +60,7 @@ export async function testEnvironment(
 ): Promise<AdapterEnvironmentTestResult> {
   const checks: AdapterEnvironmentCheck[] = [];
   const config = parseObject(ctx.config);
-  const command = asString(config.command, "codex");
+  const command = asString(config.command, "");
   const cwd = asString(config.cwd, process.cwd());
 
   try {
@@ -82,6 +86,7 @@ export async function testEnvironment(
   }
   const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
   try {
+    assertCodexCommandReadyForExecution(command);
     await ensureCommandResolvable(command, cwd, runtimeEnv);
     checks.push({
       code: "codex_command_resolvable",
@@ -89,11 +94,12 @@ export async function testEnvironment(
       message: `Command is executable: ${command}`,
     });
   } catch (err) {
+    const reason = err instanceof Error ? err.message : "Command is not executable";
     checks.push({
-      code: "codex_command_unresolvable",
+      code: reason === codexCommandConfigError() ? "codex_command_not_absolute" : "codex_command_unresolvable",
       level: "error",
-      message: err instanceof Error ? err.message : "Command is not executable",
-      detail: command,
+      message: reason,
+      detail: command || undefined,
     });
   }
 
@@ -128,7 +134,10 @@ export async function testEnvironment(
   }
 
   const canRunProbe =
-    checks.every((check) => check.code !== "codex_cwd_invalid" && check.code !== "codex_command_unresolvable");
+    checks.every((check) =>
+      check.code !== "codex_cwd_invalid"
+      && check.code !== "codex_command_unresolvable"
+      && check.code !== "codex_command_not_absolute");
   if (canRunProbe) {
     if (!commandLooksLike(command, "codex")) {
       checks.push({
